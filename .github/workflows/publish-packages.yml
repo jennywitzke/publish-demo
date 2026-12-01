@@ -75,7 +75,6 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
-          server-id: github
 
       - name: Set version and deploy Maven package
         env:
@@ -83,8 +82,19 @@ jobs:
           MAVEN_USERNAME: ${{ github.actor }}
           MAVEN_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mvn -B -f java-lib/pom.xml versions:set -DnewVersion="$VERSION" -DgenerateBackupPoms=false
-          mvn -B -f java-lib/pom.xml deploy -DskipTests
+          cat << 'XML' > /tmp/settings.xml
+          <settings>
+            <servers>
+              <server>
+                <id>github</id>
+                <username>${env.MAVEN_USERNAME}</username>
+                <password>${env.MAVEN_PASSWORD}</password>
+              </server>
+            </servers>
+          </settings>
+          XML
+          mvn -B -s /tmp/settings.xml -f java-lib/pom.xml versions:set -DnewVersion="$VERSION" -DgenerateBackupPoms=false
+          mvn -B -s /tmp/settings.xml -Daether.connector.http.preemptiveAuth=true -f java-lib/pom.xml deploy -DskipTests
 
   publish-npm:
     needs: [version]
