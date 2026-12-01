@@ -1,0 +1,111 @@
+name: Publish Packages
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.VERSION }}
+      channel: ${{ steps.ver.outputs.CHANNEL }}
+      npm_tag: ${{ steps.ver.outputs.NPM_TAG }}
+      owner: ${{ steps.ver.outputs.OWNER }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute version and channel
+        id: ver
+        run: |
+          chmod +x .github/scripts/version.sh
+          .github/scripts/version.sh >> "$GITHUB_OUTPUT"
+          CHANNEL=$(.github/scripts/version.sh | awk -F= '/^CHANNEL=/ {print $2}')
+          if [ "$CHANNEL" = "release" ]; then
+            echo "NPM_TAG=latest" >> "$GITHUB_OUTPUT"
+          else
+            echo "NPM_TAG=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+  publish-nuget:
+    needs: [version]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Pack and push NuGet package
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          OWNER: ${{ needs.version.outputs.owner }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          dotnet pack dotnet-lib/JennyWitzke.Lab8.MathLib.csproj \
+            -c Release \
+            -p:PackageVersion="$VERSION" \
+            -o ./nupkgs
+          dotnet nuget add source "https://nuget.pkg.github.com/${OWNER}/index.json" \
+            --name github \
+            --username "${GITHUB_ACTOR}" \
+            --password "${GITHUB_TOKEN}" \
+            --store-password-in-clear-text
+          dotnet nuget push "./nupkgs/*.nupkg" \
+            --source github \
+            --api-key "${GITHUB_TOKEN}" \
+            --skip-duplicate
+
+  publish-maven:
+    needs: [version]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          server-id: github
+          server-username: ${{ github.actor }}
+          server-password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set version and deploy Maven package
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mvn -B -f java-lib/pom.xml versions:set -DnewVersion="$VERSION" -DgenerateBackupPoms=false
+          mvn -B -f java-lib/pom.xml deploy -DskipTests
+
+  publish-npm:
+    needs: [version]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@${{ needs.version.outputs.owner }}'
+
+      - name: Set version and publish npm package with dist-tag
+        working-directory: js-lib
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          NPM_TAG: ${{ needs.version.outputs.npm_tag }}
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npm version "$VERSION" --no-git-tag-version
+          npm publish --tag "$NPM_TAG"
